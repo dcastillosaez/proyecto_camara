@@ -1,6 +1,6 @@
 ---
 name: supervision
-description: Referencia de la librería supervision (Roboflow) para el pipeline de detección/tracking/conteo de este proyecto. Usar al trabajar en backend/detector.py, backend/tracker.py, backend/stream.py o backend/recognizer.py, o cuando se mencione ByteTrack, LineZone, PolygonZone, anotadores, conteo de cruces, zonas de interés o tracking de personas. El código fuente completo está clonado en third_party/supervision/.
+description: Referencia de la librería supervision (Roboflow) para el pipeline de detección/tracking/conteo de este proyecto. Usar al trabajar en backend/detector.py, backend/tracker.py, backend/pipeline/detection.py o backend/pipeline/streaming.py, o cuando se mencione ByteTrack, LineZone, PolygonZone, anotadores, conteo de cruces, zonas de interés o tracking de personas. El código fuente completo está clonado en third_party/supervision/.
 ---
 
 # Supervision — referencia para el pipeline de reconocimiento
@@ -9,7 +9,7 @@ Versión instalada en `.venv`: **0.27.0** · Fuente clonada (0.30.0.dev, solo co
 
 ## Regla principal
 
-Antes de usar una API de supervision, verificar su firma real en el código fuente clonado — no fiarse de memoria. Rutas clave:
+Antes de usar una API de supervision, verificar su firma en la versión instalada, que es la que se ejecuta: los módulos de la tabla están con la misma ruta relativa en `.venv/Lib/site-packages/supervision/`. El clon es más nuevo y sirve para ejemplos y documentación. Rutas clave:
 
 | Tema | Fichero fuente |
 |---|---|
@@ -42,19 +42,20 @@ sv.ByteTrack(track_activation_threshold=0.25, lost_track_buffer=30,
 
 ## Patrones de uso en este proyecto
 
-Pipeline actual (`stream.py::_capture_loop`):
+Pipeline actual (`backend/pipeline/`, un hilo por worker; los tres consumen del `FrameBroker`):
 ```
-frame → PersonDetector.detect_sv() → sv.Detections
-      → PersonTracker.update() (ByteTrack + LineZone)
-      → PersonRecognizer.identify_or_register() (caras, por crop de bbox)
-      → tracker.annotate() → MJPEG
+DetectionWorker:   detect_sv() → sv.Detections
+                   → PersonTracker.update() (ByteTrack → DetectionsSmoother → LineZone)
+                   → TrackRegistry
+RecognitionWorker: TrackRegistry → crop → PersonRecognizer.process_crop_scored()
+StreamingWorker:   TrackRegistry → PersonTracker.annotate() → JPEG → MJPEG
 ```
 
-- `sv.Detections.from_ultralytics(results[0])` — puente YOLO→supervision (ya usado en `detector.py:49`).
-- Conteo de cruces: preferir `line_zone.in_count`/`out_count` internos a llevar contadores manuales — `LineZone` ya guarda estado por `tracker_id` y deduplica (ver MEJORAS.md punto 1).
+- `sv.Detections.from_ultralytics(results[0])` — puente YOLO→supervision (ya usado en `detect_sv()` de `backend/detector.py`).
+- Conteo de cruces: `PersonTracker` acumula sus propios `in_count`/`out_count` por línea a partir de lo que devuelve `LineZone.trigger()`, para conservarlos cuando `reconfigure_lines()` recrea la zona. `LineZone` ya deduplica por `tracker_id`, así que no hace falta otro filtro.
 - Anti-jitter en cruces: `minimum_crossing_threshold=2` y anchor `Position.BOTTOM_CENTER` para personas (los pies cruzan de forma más fiable que el centro).
 - `frame_rate` de `ByteTrack` debe reflejar el FPS real del stream, no el default 30 — afecta a `lost_track_buffer` (que se mide en frames).
-- Zonas de interés: `sv.PolygonZone(polygon: np.ndarray[int32])` + `.trigger(detections) -> np.bool_[N]` para presencia por zona; las zonas del proyecto se guardan normalizadas (0-1) en BD → multiplicar por (w, h) del frame antes de construir el polígono (ver `stream.py:263-266`).
+- Zonas de interés: `sv.PolygonZone(polygon: np.ndarray)`, con coordenadas enteras, + `.trigger(detections) -> np.bool_[N]` para presencia por zona; las zonas del proyecto se guardan normalizadas (0-1) en BD → multiplicar por (w, h) del frame antes de construir el polígono (ver `_rebuild_zone_states()` en `backend/pipeline/detection.py`).
 - Suavizado de cajas: `sv.DetectionsSmoother` entre tracker y anotación — requiere `tracker_id` presente.
 
 ## Disponible en 0.27 (verificado)

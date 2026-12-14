@@ -69,7 +69,7 @@ FrameBroker (latest-frame, 1 slot/suscriptor)
 6. Tracks compartidos → `TrackRegistry`.
 7. RTSP perdido → reconexión con backoff.
 8. Conteo = tracking/cruce, no suma de detecciones por frame.
-9. `tests/test_architecture.py` protege estas reglas.
+9. `tests/test_architecture.py` comprueba los puntos 1, 4 y 5. Ese fichero no cubre los demás: revisarlos a mano al tocar el pipeline.
 10. Un reinicio pedido (cambio de resolución) pasa por `WorkerSupervisor.restart()`, que no lo cuenta como caída; un worker FAILED emite `DEGRADED_MODE` y se reintenta tras un enfriamiento.
 11. La retención se aplica al arrancar y a diario (`retention_hour`); nunca borra grabaciones `pending`/`uploading`.
 
@@ -124,11 +124,12 @@ Antes de terminar, pasar los tests afectados, y la suite completa si el cambio t
 
 ## Jerarquía de fuentes
 
+Qué hay que hacer lo deciden los requisitos explícitos del usuario. Para saber cómo funciona hoy el proyecto, este es el orden:
+
 1. Código + tests actuales.
-2. Requisitos explícitos del usuario.
-3. Este `CLAUDE.md`.
-4. Documentación/GSD.
-5. Conocimiento externo.
+2. Este `CLAUDE.md`.
+3. Documentación/GSD.
+4. Conocimiento externo.
 
 Si hay contradicción, verificar antes de asumir. Actualizar este documento cuando el código cambie de forma relevante.
 
