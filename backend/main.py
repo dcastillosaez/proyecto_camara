@@ -289,20 +289,26 @@ def make_event_pipeline(event_repo, rule_engine, *, broadcast_event=None,
 
 
 async def _camera_watchdog(check_interval: float = 10.0) -> None:
-    """Periodically detect camera offline/online state and emit CAMERA_OFFLINE/RECOVERED."""
-    was_offline = False
+    """Emite CAMERA_OFFLINE/CAMERA_RECOVERED de CADA camara con su propio EventEngine.
+
+    Antes solo miraba la principal: una camara secundaria podia caerse sin aviso. El
+    engine lleva el latch, asi que llamarlo en cada vuelta no repite el evento."""
     while True:
         await asyncio.sleep(check_interval)
-        if rtsp_stream is None or event_engine is None:
+        if camera_manager is None:
             continue
-        health = rtsp_stream.health
-        is_offline = not health.connected or health.last_frame_age_s > check_interval
-        now = datetime.datetime.now()
-        if is_offline and not was_offline:
-            event_engine.camera_offline(now)
-        elif not is_offline and was_offline:
-            event_engine.camera_recovered(now)
-        was_offline = is_offline
+        for pipeline in camera_manager.all():
+            if pipeline.event_engine is None:
+                continue
+            try:
+                health = pipeline.health
+                now = datetime.datetime.now()
+                if not health.connected or health.last_frame_age_s > check_interval:
+                    pipeline.event_engine.camera_offline(now)
+                else:
+                    pipeline.event_engine.camera_recovered(now)
+            except Exception:
+                logger.exception("camera watchdog failed for camera %s", pipeline.camera_id)
 
 
 async def _flush_detection_stats(now: datetime.datetime) -> int:
@@ -337,25 +343,37 @@ async def _detection_stats_flush_loop(interval: float = 30.0) -> None:
             logger.exception("detection_stats flush failed")
 
 
+def _delete_clip_files(rec) -> bool:
+    """Borra el clip y su miniatura. False si el clip sigue en disco.
+
+    En Windows no se puede borrar un fichero abierto (alguien viendo el clip). Quien
+    llama conserva entonces local_path: si lo limpiara, el fichero quedaria huerfano,
+    fuera de la retencion y del limite de tamano para siempre."""
+    import os
+
+    for path in (rec.thumbnail_path, rec.local_path):
+        if path and os.path.exists(path):
+            try:
+                os.remove(path)
+            except OSError as exc:
+                logger.warning("Failed to delete local clip file %s: %s", path, exc)
+    return not (rec.local_path and os.path.exists(rec.local_path))
+
+
 async def _purge_local_clip_files(retention_days: int) -> int:
     """Delete local clip + thumbnail files past retention. Never touches pending/uploading
     rows — losing a clip before it's uploaded would be worse than a full disk (CONTEXT.md)."""
-    import os
-
     cutoff = datetime.datetime.now() - datetime.timedelta(days=retention_days)
     repo = RecordingRepo(get_session_factory())
     expired = await repo.expired_local(cutoff)
+    removed = 0
     for rec in expired:
-        for path in (rec.local_path, rec.thumbnail_path):
-            if path and os.path.exists(path):
-                try:
-                    os.remove(path)
-                except OSError as exc:
-                    logger.warning("Failed to delete local clip file %s: %s", path, exc)
-        await repo.clear_local_path(rec.id)
-    if expired:
-        logger.info("Purged %d local clip file(s) older than %d days", len(expired), retention_days)
-    return len(expired)
+        if await asyncio.to_thread(_delete_clip_files, rec):
+            await repo.clear_local_path(rec.id)
+            removed += 1
+    if removed:
+        logger.info("Purged %d local clip file(s) older than %d days", removed, retention_days)
+    return removed
 
 
 async def _reconcile_clips(clips_dir: str) -> dict[str, int]:
@@ -425,12 +443,8 @@ async def _purge_clips_over_size(max_total_mb: int) -> int:
             break
         if rec.upload_state in (UploadState.PENDING.value, UploadState.UPLOADING.value):
             continue
-        for path in (rec.local_path, rec.thumbnail_path):
-            if path and os.path.exists(path):
-                try:
-                    os.remove(path)
-                except OSError as exc:
-                    logger.warning("No se pudo borrar %s: %s", path, exc)
+        if not await asyncio.to_thread(_delete_clip_files, rec):
+            continue
         await repo.clear_local_path(rec.id)
         total -= sizes[rec.id]
         removed += 1
@@ -927,7 +941,13 @@ async def lifespan(app: FastAPI):
     stats_flush_task.cancel()
     purge_task.cancel()
     watchdog_task.cancel()
-    camera_manager.stop_all()   # para los workers, incluido el recorder
+    # Para los workers, incluido el recorder, en un hilo: con el loop bloqueado, el clip
+    # que se cierra al parar no llegaba a registrarse y quedaba en disco sin fila, sin
+    # subirse a Drive y fuera de la retencion.
+    await asyncio.to_thread(camera_manager.stop_all)
+    await pipeline_services.drain_clips()
+    # El minuto en curso tambien cuenta: upsert_minute acumula si se rearranca en el.
+    await _flush_detection_stats(datetime.datetime.now() + datetime.timedelta(minutes=1))
     upload_queue.stop()
     if event_bus is not None:
         await event_bus.close()  # no-op en InProcessBus; cierra la conexion en RedisBus

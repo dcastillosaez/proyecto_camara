@@ -12,11 +12,14 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import datetime
-import shutil
 import sqlite3
 import sys
 from pathlib import Path
+
+# Se ejecuta como fichero suelto: sin esto `backend` no se encuentra.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from backend.storage.backup import backup_sqlite
 
 _NUMPY_SIZE = 128 * 8  # 128 float64 values = 1024 bytes
 _PICKLE_MAGIC = (b"\x80\x03", b"\x80\x04", b"\x80\x05")
@@ -39,15 +42,6 @@ def _blob_to_numpy_bytes(blob: bytes) -> bytes:
     enc = pickle.loads(blob)  # noqa: S301 — trusted local file, one-time migration path
     arr = np.array(enc, dtype=np.float64)
     return arr.tobytes()
-
-
-def _backup(db_path: Path) -> Path:
-    backup_dir = db_path.parent / "backups"
-    backup_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    backup_path = backup_dir / f"{db_path.stem}-{stamp}{db_path.suffix}"
-    shutil.copy2(db_path, backup_path)
-    return backup_path
 
 
 def migrate(db_path: str) -> int:
@@ -82,7 +76,7 @@ def migrate(db_path: str) -> int:
             print(_report(total, already_numpy, converted, failed, backup=None))
             return 0
 
-        backup_path = _backup(path)
+        backup_path = backup_sqlite(path)
 
         for table, id_col, row_id, blob in pending:
             try:

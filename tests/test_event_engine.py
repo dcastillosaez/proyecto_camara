@@ -485,3 +485,28 @@ async def TEST_config_changed_is_emitted_with_detail():
     event = received[0]
     assert event.type is EventType.CONFIG_CHANGED
     assert event.payload["classes"] == [0, 24]
+
+
+async def TEST_flush_stats_keeps_the_minute_when_the_write_fails():
+    """Con la BD bloqueada el minuto se reintenta: antes se descartaba sin guardar."""
+    engine, _ = make_engine()
+    minute = datetime.datetime(2026, 4, 16, 10, 0)
+    engine.accumulate_detections(minute, {1, 2}, [0.9, 0.8])
+
+    class _Repo:
+        calls = 0
+
+        async def upsert_minute(self, *args):
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("database is locked")
+
+    repo = _Repo()
+    later = minute + datetime.timedelta(minutes=2)
+    try:
+        await engine.flush_stats(repo, later)
+        raise AssertionError("debia propagar el fallo")
+    except RuntimeError:
+        pass
+    assert await engine.flush_stats(repo, later) == 1
+    assert await engine.flush_stats(repo, later) == 0

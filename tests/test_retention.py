@@ -90,3 +90,26 @@ async def TEST_row_survives_file_deletion(db, tmp_path):
     assert row is not None
     assert row["local_path"] is None
     assert row["sha256"] == "deadbeef"  # metadata untouched
+
+
+async def TEST_clip_in_use_keeps_its_row_for_the_next_purge(db, tmp_path, monkeypatch):
+    """En Windows un clip abierto no se puede borrar: perder local_path lo dejaba
+    huerfano en disco, fuera de la retencion y del limite de tamano."""
+    from backend import main as main_module
+
+    repo = RecordingRepo(db)
+    old = datetime.datetime.now() - datetime.timedelta(days=30)
+    rec_id, clip, _ = await make_recording(repo, tmp_path, old, UploadState.DONE)
+
+    def _locked(path):
+        raise PermissionError(13, "en uso", str(path))
+
+    with monkeypatch.context() as m:
+        m.setattr("os.remove", _locked)
+        assert await main_module._purge_local_clip_files(7) == 0
+        assert await main_module._purge_clips_over_size(0) == 0
+    assert clip.exists()
+    assert [r.id for r in await repo.with_local_files()] == [rec_id]
+
+    assert await main_module._purge_local_clip_files(7) == 1
+    assert not clip.exists()

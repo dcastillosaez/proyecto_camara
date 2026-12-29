@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 import time
 from datetime import datetime
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
@@ -871,3 +871,55 @@ def TEST_streaming_factory_wires_object_boxes_provider():
     factory = pipeline.supervisor._entries["streaming"].factory
     worker = factory()
     assert worker._object_boxes == pipeline.get_object_boxes
+
+
+# ─── Zonas: fin de horario y edicion en caliente ─────────────────────────────
+_LEFT_HALF = [[0.0, 0.0], [0.5, 0.0], [0.5, 1.0], [0.0, 1.0]]
+_INSIDE = [[300, 100, 340, 400]]
+_SHAPE = (720, 1280, 3)
+
+
+def _zone(zone_id="z1", **extra):
+    return {"id": zone_id, "name": zone_id, "enabled": True, "polygon": _LEFT_HALF, **extra}
+
+
+def test_zone_empties_once_when_its_schedule_ends():
+    worker = _worker_for_zones()
+    worker._event_engine = MagicMock()
+    worker.set_zones([_zone()])
+    tracked = _tracked_at(_INSIDE, [1])
+    worker._update_zones_and_heat(tracked, _SHAPE)
+    worker._event_engine.process_zone.reset_mock()
+
+    with patch("backend.pipeline.detection.is_schedule_active", return_value=False):
+        worker._update_zones_and_heat(tracked, _SHAPE)
+        worker._update_zones_and_heat(tracked, _SHAPE)
+
+    assert worker.get_zone_stats()[0]["current"] == 0
+    assert worker._zone_membership_snapshot() == {"z1": set()}
+    assert worker._event_engine.process_zone.call_count == 1       # la salida, una vez
+    assert worker._event_engine.process_zone.call_args.args[1] == set()
+
+
+def test_editing_zones_keeps_counts_of_the_others():
+    worker = _worker_for_zones()
+    worker.set_zones([_zone("z1")])
+    tracked = _tracked_at(_INSIDE, [1])
+    worker._update_zones_and_heat(tracked, _SHAPE)
+    worker.set_zones([_zone("z1"), _zone("z2")])
+    worker._update_zones_and_heat(tracked, _SHAPE)
+    assert [(z["id"], z["current"], z["entries"]) for z in worker.get_zone_stats()] == [
+        ("z1", 1, 1), ("z2", 1, 1),
+    ]
+
+
+def test_removing_a_zone_closes_the_visits_inside():
+    worker = _worker_for_zones()
+    worker._event_engine = MagicMock()
+    worker.set_zones([_zone("z1")])
+    tracked = _tracked_at(_INSIDE, [1])
+    worker._update_zones_and_heat(tracked, _SHAPE)
+    worker._event_engine.process_zone.reset_mock()
+    worker.set_zones([])
+    worker._update_zones_and_heat(tracked, _SHAPE)
+    assert worker._event_engine.process_zone.call_args.args[:2] == ("z1", set())

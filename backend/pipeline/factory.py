@@ -21,7 +21,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -62,6 +62,14 @@ class SharedPipelineServices:
     on_identified: Callable[[np.ndarray, int], None]
     broadcast: Callable[[dict], Awaitable[None]]
     loop: asyncio.AbstractEventLoop
+    # Clips cerrados cuya fila aun se esta escribiendo (futuros de _on_clip_ready).
+    pending_clips: set = field(default_factory=set)
+
+    async def drain_clips(self, timeout: float = 5.0) -> None:
+        """Espera a que se registren los clips ya cerrados. Se llama al apagar."""
+        pending = [asyncio.wrap_future(fut) for fut in list(self.pending_clips)]
+        if pending:
+            await asyncio.wait(pending, timeout=timeout)
 
 
 def build_camera_pipeline(
@@ -115,8 +123,10 @@ def build_camera_pipeline(
         # silencio: el clip quedaba en disco sin fila. Ahora se registra, y la
         # reconciliacion del arranque (main._reconcile_clips) avisa de esos huerfanos.
         future = asyncio.run_coroutine_threadsafe(_persist(), services.loop)
+        services.pending_clips.add(future)
 
         def _log_failure(fut) -> None:
+            services.pending_clips.discard(fut)
             exc = fut.exception()
             if exc is not None:
                 logger.error("No se pudo registrar el clip %s de %s: %r", result.path, camera_id, exc)

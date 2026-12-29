@@ -203,5 +203,5 @@ def TEST_config_get_is_shared_per_page():
     for path in sorted(Path("frontend/js").rglob("*.js")):
         for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
             if re.search(r"fetch\('/api/v2/config'\)", line):
-                gets.append(f"{path}:{lineno}")
+                gets.append(f"{path.as_posix()}:{lineno}")
     assert len(gets) == 1 and gets[0].startswith("frontend/js/api.js:"), gets

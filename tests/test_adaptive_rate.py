@@ -161,3 +161,14 @@ def TEST_measured_fps_reflects_what_is_processed():
     _run(r, source_fps=6.0, seconds=5.0)   # la fuente no da para 12
     assert 5.5 <= r.measured_fps <= 6.5
     assert r.stats["measured_fps"] == r.measured_fps
+
+
+def test_measured_fps_ignores_camera_outage():
+    """Un corte de 10 min no puede dejar el FPS medido (y ByteTrack) cerca de 0."""
+    rate = AdaptiveRate(target_fps=8.0)
+    for i in range(20):
+        rate.should_process(i * 0.125)
+    resume = 20 * 0.125 + 600.0
+    for i in range(3):
+        assert rate.should_process(resume + i * 0.125)
+    assert 7.0 < rate.measured_fps < 9.0
