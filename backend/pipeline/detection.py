@@ -554,21 +554,33 @@ class DetectionWorker:
             zones_snap = list(self._zones)
         if dirty or self._zone_frame_size != (fw, fh):
             self._zone_frame_size = (fw, fh)
-            self._rebuild_zone_states(zones_snap, fw, fh)
+            removed = self._rebuild_zone_states(zones_snap, fw, fh)
+            if self._event_engine is not None:
+                for zone_id in removed:
+                    self._event_engine.process_zone(
+                        zone_id, set(), datetime.datetime.now(), captured_at, processed_at,
+                        now_monotonic=processed_at,
+                    )
 
         ids = tracked.tracker_id
         for st in self._zone_states:
-            if not is_schedule_active(st.get("schedule")):
+            if is_schedule_active(st.get("schedule")):
+                mask = st["zone"].trigger(tracked)
+                inside = (
+                    {int(ids[i]) for i in np.flatnonzero(mask)}
+                    if ids is not None and len(mask)
+                    else set()
+                )
+                # DET-02: mismo parpadeo que PERSON_EXITED. Un track perdido pero aun
+                # recuperable conserva su pertenencia a la zona hasta que expire.
+                inside |= st["inside"] & self._lost_ids
+            elif st["inside"]:
+                # El horario acaba con gente dentro: la zona se vacia una vez. Si no, el
+                # contador se queda congelado, nunca sale ZONE_EXITED y el merodeo sigue
+                # midiendo en una zona que ya no vigila.
+                inside = set()
+            else:
                 continue
-            mask = st["zone"].trigger(tracked)
-            inside = (
-                {int(ids[i]) for i in np.flatnonzero(mask)}
-                if ids is not None and len(mask)
-                else set()
-            )
-            # DET-02: mismo parpadeo que PERSON_EXITED. Un track perdido pero aun
-            # recuperable conserva su pertenencia a la zona hasta que expire.
-            inside |= st["inside"] & self._lost_ids
             with self._lock:
                 st["entries"] += len(inside - st["inside"])
                 st["inside"] = inside
@@ -588,7 +600,11 @@ class DetectionWorker:
             cv2.circle(pts_mask, (int(xy[0]), int(xy[1])), 40, 1, -1)
         self._heat_mask += pts_mask
 
-    def _rebuild_zone_states(self, zones: list[dict], fw: int, fh: int) -> None:
+    def _rebuild_zone_states(self, zones: list[dict], fw: int, fh: int) -> list[str]:
+        """Rehace los poligonos conservando ocupacion y entradas de cada zona por id:
+        editar una zona no puede poner a cero el contador de todas. Devuelve los ids de
+        las que desaparecen con gente dentro, para cerrar su visita."""
+        previous = {st["id"]: st for st in self._zone_states}
         states: list[dict] = []
         for z in zones:
             if not z.get("enabled", True):
@@ -600,6 +616,7 @@ class DetectionWorker:
                 )
                 if len(pts) < 3:
                     continue
+                old = previous.get(z["id"], {})
                 states.append({
                     "id": z["id"],
                     "name": z["name"],
@@ -607,11 +624,13 @@ class DetectionWorker:
                     "schedule": z.get("schedule"),
                     "polygon": pts,
                     "zone": sv.PolygonZone(polygon=pts),
-                    "inside": set(),
-                    "entries": 0,
-                    "current": 0,
+                    "inside": set(old.get("inside", ())),
+                    "entries": old.get("entries", 0),
+                    "current": old.get("current", 0),
                 })
             except Exception:
                 logger.warning("DetectionWorker: zone %s invalid polygon, skipped", z.get("id"))
         with self._lock:
             self._zone_states = states
+        kept = {st["id"] for st in states}
+        return [zone_id for zone_id, st in previous.items() if zone_id not in kept and st["inside"]]

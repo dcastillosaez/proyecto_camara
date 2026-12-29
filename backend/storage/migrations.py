@@ -10,7 +10,6 @@ from __future__ import annotations
 import datetime
 import json
 import logging
-import shutil
 import uuid
 from pathlib import Path
 from typing import Callable
@@ -19,6 +18,7 @@ from pydantic_settings import BaseSettings
 from sqlalchemy import Connection, Engine, text
 
 from backend.storage import models
+from backend.storage.backup import backup_sqlite
 
 logger = logging.getLogger(__name__)
 
@@ -57,15 +57,9 @@ def _get_schema_version(conn: Connection) -> int:
 def _backup_db(engine: Engine) -> Path | None:
     """Copy the live DB file to data/backups/ before touching the schema."""
     db_path = engine.url.database
-    if not db_path or db_path == ":memory:" or not Path(db_path).exists():
+    if not db_path or db_path == ":memory:":
         return None
-    backups_dir = Path(db_path).parent / "backups"
-    backups_dir.mkdir(parents=True, exist_ok=True)
-    ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    backup_path = backups_dir / f"events-{ts}.db"
-    shutil.copy2(db_path, backup_path)
-    logger.info("Backed up %s -> %s", db_path, backup_path)
-    return backup_path
+    return backup_sqlite(db_path)
 
 
 def _add_missing_columns(conn: Connection, table: str, orm_model) -> None:

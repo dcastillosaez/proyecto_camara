@@ -84,7 +84,7 @@ backend/
   perception/     comportamiento, objetos, rostro y ReID
   inference/      selección de dispositivo
   observability/  métricas y latencia
-  storage/        modelos, migraciones y repositorios
+  storage/        modelos, migraciones, repositorios y copias (backup.py: nunca copiar el .db a pelo, está en WAL)
 frontend/         index.html, css/, js/ (views/, components/)
 tests/            tests/e2e = Playwright
 data/

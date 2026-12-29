@@ -19,8 +19,6 @@ scripts/seed_events.py and scripts/generate_initial_rules.py):
 from __future__ import annotations
 
 import argparse
-import datetime
-import shutil
 import sqlite3
 import sys
 from pathlib import Path
@@ -31,19 +29,9 @@ import numpy as np
 from backend.perception.face.engine import FaceEngine
 from backend.perception.face.quality import FaceQualityAssessor
 from backend.recognizer import PersonRecognizer
+from backend.storage.backup import backup_sqlite
 
 _EMBEDDING_DTYPE = np.float32
-
-
-def _backup(db_path: Path) -> Path | None:
-    if not db_path.exists():
-        return None
-    backup_dir = db_path.parent / "backups"
-    backup_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    backup_path = backup_dir / f"{db_path.stem}-{stamp}{db_path.suffix}"
-    shutil.copy2(db_path, backup_path)
-    return backup_path
 
 
 def _read_existing_names(db_path: Path) -> dict[int, str | None]:
@@ -126,7 +114,7 @@ def reenroll(gallery_dir: str, db_path: str) -> int:
     quality = FaceQualityAssessor()
 
     existing_names = _read_existing_names(db)
-    backup_path = _backup(db)
+    backup_path = backup_sqlite(db)
 
     person_dirs = sorted((d for d in gallery.iterdir() if d.is_dir()), key=lambda d: d.name)
     migrated: list[int] = []

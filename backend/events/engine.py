@@ -373,9 +373,10 @@ class EventEngine:
     async def flush_stats(self, stat_repo: DetectionStatRepo, now: datetime.datetime) -> int:
         """Persist every completed minute bucket (strictly before *now*'s minute). Returns count flushed."""
         current_minute = now.replace(second=0, microsecond=0)
-        due = sorted(m for m in self._minute_buckets if m < current_minute)
+        # list(): el hilo de deteccion puede abrir el minuto siguiente mientras se itera.
+        due = sorted(m for m in list(self._minute_buckets) if m < current_minute)
         for minute in due:
-            bucket = self._minute_buckets.pop(minute)
+            bucket = self._minute_buckets[minute]
             avg_confidence = (
                 bucket["confidence_sum"] / bucket["confidence_n"] if bucket["confidence_n"] else None
             )
@@ -383,4 +384,6 @@ class EventEngine:
                 self._camera_id, minute, bucket["detections"], len(bucket["unique_tracks"]),
                 avg_confidence, bucket["max_concurrent"],
             )
+            # Se descarta solo tras guardarlo: con la BD bloqueada se reintenta despues.
+            self._minute_buckets.pop(minute, None)
         return len(due)

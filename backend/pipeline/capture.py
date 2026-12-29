@@ -20,6 +20,12 @@ from backend.pipeline.broker import Frame, FrameBroker
 
 logger = logging.getLogger(__name__)
 
+# Plazos de FFmpeg. Sin ellos OpenCV espera 30 s por apertura y por lectura: con el
+# backoff, una camara que vuelve tardaba hasta un minuto en verse, y stop() no podia
+# terminar a tiempo.
+_OPEN_TIMEOUT_MS = 10_000
+_READ_TIMEOUT_MS = 10_000
+
 
 @dataclass
 class CaptureHealth:
@@ -55,6 +61,7 @@ class CaptureWorker:
         self._process_size = process_size
 
         self._running = False
+        self._wake = threading.Event()   # stop() interrumpe la espera del backoff
         self._cap: cv2.VideoCapture | None = None
         self._thread: threading.Thread | None = None
         self._seq = 0
@@ -76,6 +83,7 @@ class CaptureWorker:
         no hace nada, nunca dos hilos leyendo el mismo VideoCapture."""
         if self._thread is not None and self._thread.is_alive():
             return
+        self._wake.clear()
         self._running = True
         self._thread = threading.Thread(
             target=self._capture_loop, daemon=True, name=f"capture-{self._camera_id}"
@@ -87,8 +95,13 @@ class CaptureWorker:
         return self._thread is not None and self._thread.is_alive()
 
     def stop(self, timeout: float = 5.0) -> None:
-        """Stop the capture thread and release the VideoCapture."""
+        """Stop the capture thread and release the VideoCapture.
+
+        Si el hilo sigue dentro de FFmpeg al vencer *timeout* no se toca el
+        VideoCapture: liberarlo desde aqui durante un read() puede tumbar el proceso.
+        Lo libera el propio hilo al salir de _capture_loop."""
         self._running = False
+        self._wake.set()
         if self._thread is not None:
             self._thread.join(timeout)
             if self._thread.is_alive():
@@ -96,6 +109,7 @@ class CaptureWorker:
                     "CaptureWorker %s: thread did not stop within %.1fs",
                     self._camera_id, timeout,
                 )
+                return
         if self._cap is not None:
             self._cap.release()
             self._cap = None
@@ -126,6 +140,16 @@ class CaptureWorker:
     # ------------------------------------------------------------------
 
     def _capture_loop(self) -> None:
+        try:
+            self._read_frames()
+        finally:
+            cap, self._cap = self._cap, None
+            if cap is not None:
+                cap.release()
+            with self._lock:
+                self._connected = False
+
+    def _read_frames(self) -> None:
         self._cap = self._create_capture()
         while self._running:
             cap = self._cap
@@ -169,7 +193,10 @@ class CaptureWorker:
 
     def _create_capture(self) -> cv2.VideoCapture:
         """Create a fresh ``VideoCapture`` tuned for low-latency RTSP."""
-        cap = cv2.VideoCapture(self._url, cv2.CAP_FFMPEG)
+        cap = cv2.VideoCapture(self._url, cv2.CAP_FFMPEG, [
+            cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, _OPEN_TIMEOUT_MS,
+            cv2.CAP_PROP_READ_TIMEOUT_MSEC, _READ_TIMEOUT_MS,
+        ])
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         return cap
 
@@ -178,6 +205,8 @@ class CaptureWorker:
         if self._cap is not None:
             self._cap.release()
             self._cap = None
+        with self._lock:
+            self._frame_times.clear()   # sin imagen no hay FPS que mostrar
 
         delay = 1.0
         max_delay = 30.0
@@ -186,7 +215,8 @@ class CaptureWorker:
             logger.warning(
                 "CaptureWorker %s: reconnecting in %.1fs...", self._camera_id, delay
             )
-            time.sleep(delay)
+            if self._wake.wait(delay):
+                return
             cap = self._create_capture()
             if cap.isOpened():
                 ret, _ = cap.read()

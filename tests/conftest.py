@@ -1,5 +1,6 @@
 """Shared fixtures for the test suite."""
 
+import sys
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -26,3 +27,13 @@ def mock_video_capture(fake_frame):
     with patch("backend.pipeline.capture.cv2.VideoCapture", return_value=mock_cap) as factory:
         factory._mock_cap = mock_cap  # expose for tests
         yield factory
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limits():
+    """El limite por minuto es global al proceso: sin esto, el resultado de un test
+    dependia de cuantos hubieran llamado antes a la misma ruta."""
+    main = sys.modules.get("backend.main")
+    if main is not None:
+        main._limiter.reset()
+    yield

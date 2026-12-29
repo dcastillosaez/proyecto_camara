@@ -1,0 +1,3 @@
+# Copias literales de terceros: con autocrlf, Windows cambiaba los bytes y fallaba
+# la comprobación de integridad de Chart.js.
+frontend/vendor/** -text

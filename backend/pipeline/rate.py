@@ -36,6 +36,7 @@ class AdaptiveRate:
     # exigir 83 ms exactos dejaba pasar uno de cada dos (7,5 FPS reales).
     _TOLERANCE = 0.25           # fraccion del intervalo
     _MEASURE_WINDOW = 20        # frames procesados para medir el FPS real
+    _GAP_SECS = 2.0             # sin frames durante mas tiempo, la medida empieza de cero
 
     def __init__(
         self, target_fps: float = 8.0, min_fps: float = 3.0, max_fps: float = 12.0
@@ -101,6 +102,10 @@ class AdaptiveRate:
             self._next_due = now + interval
         else:
             self._next_due += interval
+        # Un corte de la camara no es un ritmo lento: contarlo dejaba el FPS medido cerca
+        # de 0, y con el la ventana de tracks perdidos de ByteTrack.
+        if self._last_ts is not None and now - self._last_ts > self._GAP_SECS:
+            self._processed_at.clear()
         self._last_ts = now
         self._processed_at.append(now)
         return True

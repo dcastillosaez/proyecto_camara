@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
+import cv2
 import numpy as np
 
 from backend.pipeline.broker import FrameBroker
@@ -93,10 +94,7 @@ def test_reconnects_on_read_failure(mock_video_capture):
     broker = FrameBroker()
     broker.subscribe("test")
     worker = CaptureWorker("cam1", "rtsp://fake", broker)
-    # No parchear time.sleep aqui: parchear "backend.pipeline.capture.time.sleep"
-    # sustituye el atributo del modulo `time` compartido globalmente, lo que
-    # tambien volveria instantaneo el time.sleep() de ESTE test. El primer
-    # backoff es real (1s) — se espera con margen via polling.
+    # El primer backoff es real (1s) — se espera con margen via polling.
     worker.start()
     deadline = time.time() + 5.0
     while time.time() < deadline and worker.health.reconnects < 1:
@@ -116,12 +114,13 @@ def test_backoff_is_exponential(mock_video_capture):
     worker = CaptureWorker("cam1", "rtsp://fake", broker)
     delays: list[float] = []
 
-    def _fake_sleep(secs):
+    def _fake_wait(secs):
         delays.append(secs)
         if len(delays) >= 5:
             worker._running = False
+        return False
 
-    with patch("backend.pipeline.capture.time.sleep", side_effect=_fake_sleep):
+    with patch.object(worker._wake, "wait", side_effect=_fake_wait):
         worker._running = True
         worker._cap = worker._create_capture()
         worker._reconnect()
@@ -140,6 +139,48 @@ def test_stop_releases_capture_and_thread(mock_video_capture):
     cap = mock_video_capture._mock_cap
     assert cap.release.called
     assert not worker._thread.is_alive()
+
+
+# ─── plazos cortos de FFmpeg: sin ellos cada intento bloquea 30 s ────────────
+def test_capture_opens_with_ffmpeg_timeouts(mock_video_capture):
+    CaptureWorker("cam1", "rtsp://fake", FrameBroker())._create_capture()
+    params = mock_video_capture.call_args.args[2]
+    options = dict(zip(params[::2], params[1::2]))
+    assert options[cv2.CAP_PROP_OPEN_TIMEOUT_MSEC] <= 10_000
+    assert options[cv2.CAP_PROP_READ_TIMEOUT_MSEC] <= 10_000
+
+
+# ─── stop() no espera a que venza el backoff ─────────────────────────────────
+def test_stop_interrupts_reconnect_backoff(mock_video_capture):
+    mock_video_capture._mock_cap.isOpened.return_value = False
+    worker = CaptureWorker("cam1", "rtsp://fake", FrameBroker())
+    worker.start()
+    time.sleep(1.2)          # ya en la segunda espera, de 2 s
+    t0 = time.monotonic()
+    worker.stop()
+    assert time.monotonic() - t0 < 0.8
+    assert not worker.is_alive()
+
+
+# ─── stop() no libera el VideoCapture mientras el hilo sigue leyendo ─────────
+def test_stop_does_not_release_during_blocked_read(mock_video_capture):
+    cap = mock_video_capture._mock_cap
+    unblock, reading = threading.Event(), threading.Event()
+
+    def _blocked_read():
+        reading.set()
+        unblock.wait(5)
+        return (False, None)
+
+    cap.read.side_effect = _blocked_read
+    worker = CaptureWorker("cam1", "rtsp://fake", FrameBroker())
+    worker.start()
+    assert reading.wait(2)
+    worker.stop(timeout=0.1)
+    assert not cap.release.called
+    unblock.set()
+    worker._thread.join(2)
+    assert cap.release.called
 
 
 # ─── sin fugas de hilos tras ciclos start/stop ───────────────────────────────

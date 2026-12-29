@@ -154,7 +154,7 @@ def TEST_backup_created_before_destructive(tmp_path):
 
     backups_dir = tmp_path / "backups"
     assert backups_dir.exists()
-    backup_files = list(backups_dir.glob("events-*.db"))
+    backup_files = list(backups_dir.glob("v1-*.db"))
     assert len(backup_files) == 1
 
     backup_engine = create_engine(f"sqlite:///{backup_files[0]}")
